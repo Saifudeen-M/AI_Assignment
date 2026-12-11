@@ -1,0 +1,22 @@
+# Dependencies and build output
+node_modules/
+dist/
+.next/
+out/
+
+# Secrets and local data. Uploaded documents' extracted text lives in backend/data.
+.env
+.env.*
+!.env.example
+backend/data/
+
+# Python guardrail service
+guardrails/.venv/
+__pycache__/
+
+# OS and editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.log

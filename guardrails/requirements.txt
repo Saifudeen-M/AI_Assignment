@@ -1,0 +1,8 @@
+# Local PII guardrail service (Microsoft Presidio). Install into guardrails/.venv.
+presidio-analyzer
+presidio-anonymizer
+fastapi
+uvicorn
+# spaCy English model used by Presidio. Install with:
+#   python -m spacy download en_core_web_sm
+# If that download is blocked on your network, install the wheel from a mirror you can reach.

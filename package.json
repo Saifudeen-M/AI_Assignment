@@ -1,0 +1,13 @@
+{
+  "name": "chat-with-your-documents",
+  "private": true,
+  "description": "Upload documents, ask questions, get answers that cite the exact passage.",
+  "scripts": {
+    "install:all": "npm --prefix backend install && npm --prefix frontend install",
+    "dev": "concurrently -n api,web,guard -c blue,green,magenta \"npm --prefix backend run dev\" \"npm --prefix frontend run dev\" \"cd guardrails && .venv\\Scripts\\uvicorn service:app --host 127.0.0.1 --port 8765\"",
+    "build": "npm --prefix backend run build && npm --prefix frontend run build"
+  },
+  "devDependencies": {
+    "concurrently": "^10.1.0"
+  }
+}
