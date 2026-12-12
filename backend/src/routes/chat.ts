@@ -2,7 +2,6 @@ import { Router } from "express";
 import { z } from "zod";
 import { config } from "../config.js";
 import { db } from "../db.js";
-import { HttpError } from "../http.js";
 import {
   anonymizeTexts,
   looksLikeInjection,
@@ -12,7 +11,13 @@ import {
   restoreTokens,
   scanPii,
 } from "../guard/presidio.js";
-import { answerWithoutContext, generateAnswer, NOT_FOUND_TEXT, type Source } from "../rag/answer.js";
+import { HttpError } from "../http.js";
+import {
+  answerWithoutContext,
+  generateAnswer,
+  NOT_FOUND_TEXT,
+  type Source,
+} from "../rag/answer.js";
 import { retrieve, type SearchChunk } from "../rag/search.js";
 import { loadVectors } from "../storage/vectors.js";
 
@@ -39,6 +44,18 @@ export function isOverviewQuestion(question: string): boolean {
   return OVERVIEW_PATTERNS.some((p) => p.test(question));
 }
 
+// Contact details often appear in the opening/header section of a resume. A low cosine score
+// should not reject those direct lookups even when the rest of the resume is semantically distant.
+const CONTACT_PATTERNS: RegExp[] = [
+  /\b(phone|mobile|telephone|cell|contact)\b/i,
+  /\b(e-?mail|email address)\b/i,
+  /\b(what|give|tell|show|find|provide|list)\b[^.?!]*\b(number|digits?)\b/i,
+];
+
+export function isContactQuestion(question: string): boolean {
+  return CONTACT_PATTERNS.some((p) => p.test(question));
+}
+
 /** The first few chunks of each document in scope, in document order. */
 function openingSources(chunks: SearchChunk[]): Source[] {
   const perDoc = new Map<string, number>();
@@ -63,19 +80,26 @@ function openingSources(chunks: SearchChunk[]): Source[] {
 
 /** Passages shown to the user. Credentials are masked here too, since they must never be displayed. */
 async function displaySources(sources: Source[]): Promise<Source[]> {
-  return Promise.all(sources.map(async (s) => ({ ...s, text: await maskSecrets(s.text) })));
+  return Promise.all(
+    sources.map(async (s) => ({ ...s, text: await maskSecrets(s.text) })),
+  );
 }
 
 // "Latest", "newest", "current" and similar words ask for the most recently updated document.
 // "lastest" is a common misspelling, so it is included.
-const RECENT_PATTERN = /\b(la[st]{1,2}est|newest|most recent|recent|current|up[- ]?to[- ]?date|updated)\b/i;
+const RECENT_PATTERN =
+  /\b(la[st]{1,2}est|newest|most recent|recent|current|up[- ]?to[- ]?date|updated)\b/i;
 
 const TOP_K = 5;
 const BLOCKED_TEXT =
   "This question looks like an attempt to change how the assistant works, so it was not sent. Please rephrase it as a question about your documents.";
 
 const bodySchema = z.object({
-  question: z.string().trim().min(2, "Ask a question.").max(1000, "Keep questions under 1000 characters."),
+  question: z
+    .string()
+    .trim()
+    .min(2, "Ask a question.")
+    .max(1000, "Keep questions under 1000 characters."),
   documentIds: z.array(z.string().min(1).max(64)).max(50).optional(),
 });
 
@@ -100,7 +124,8 @@ function loadChunks(userId: string, documentIds?: string[]): SearchChunk[] {
 
   const vectorsByDoc = new Map<string, Float32Array[] | null>();
   return rows.map((r) => {
-    if (!vectorsByDoc.has(r.documentId)) vectorsByDoc.set(r.documentId, loadVectors(userId, r.documentId));
+    if (!vectorsByDoc.has(r.documentId))
+      vectorsByDoc.set(r.documentId, loadVectors(userId, r.documentId));
     const vectors = vectorsByDoc.get(r.documentId);
     return {
       id: r.id,
@@ -138,7 +163,8 @@ chatRouter.post("/", async (req, res) => {
   if (chunks.length === 0) {
     res.json({
       status: "not_found",
-      answer: "You have no documents yet. Upload one to start asking questions.",
+      answer:
+        "You have no documents yet. Upload one to start asking questions.",
       citations: [],
       citedNumbers: [],
       topRelevance: null,
@@ -148,7 +174,13 @@ chatRouter.post("/", async (req, res) => {
 
   // 1. Input guardrails
   if (looksLikeInjection(question)) {
-    res.json({ status: "blocked", answer: BLOCKED_TEXT, citations: [], citedNumbers: [], topRelevance: null });
+    res.json({
+      status: "blocked",
+      answer: BLOCKED_TEXT,
+      citations: [],
+      citedNumbers: [],
+      topRelevance: null,
+    });
     return;
   }
   const questionPii = await scanPii(question);
@@ -160,16 +192,21 @@ chatRouter.post("/", async (req, res) => {
 
   // 2. Retrieval (overview questions use the opening sections instead)
   const overview = isOverviewQuestion(question);
+  const contact = isContactQuestion(question);
   let sources: Source[];
   let topSimilarity: number | null = null;
   let keywordCoverage = 0;
-  if (overview) {
+  if (overview || contact) {
     sources = openingSources(chunks);
   } else {
     // The embedding query uses natural labels, the same form the chunks were embedded with. Recency
     // words are dropped here: they describe which document to prefer, not what to look for.
-    const topic = question.replace(new RegExp(RECENT_PATTERN.source, "gi"), "").replace(/\s+/g, " ").trim();
-    const embeddingQuery = (await anonymizeTexts([topic || question], true)).texts[0];
+    const topic = question
+      .replace(new RegExp(RECENT_PATTERN.source, "gi"), "")
+      .replace(/\s+/g, " ")
+      .trim();
+    const embeddingQuery = (await anonymizeTexts([topic || question], true))
+      .texts[0];
     const retrieval = await retrieve(question, embeddingQuery, chunks, TOP_K);
     sources = retrieval.candidates.map((h, i) => ({
       n: i + 1,
@@ -206,9 +243,12 @@ chatRouter.post("/", async (req, res) => {
   // 3-4. Threshold decision
   // A passage counts as relevant if its embedding is close enough, or if it contains at least half
   // of the question's content words (keyword match).
-  const relevant = overview
-    ? sources.length > 0
-    : (topSimilarity !== null && topSimilarity >= config.relevanceThreshold) || keywordCoverage >= 0.5;
+  const relevant =
+    overview || contact
+      ? sources.length > 0
+      : (topSimilarity !== null &&
+          topSimilarity >= config.relevanceThreshold) ||
+        keywordCoverage >= 0.5;
   let answer: string;
   let guardedMasks = 0;
 
@@ -232,16 +272,19 @@ chatRouter.post("/", async (req, res) => {
   // Only the top passage is shown as a source. The model still reads all sources for the answer.
   const shownSources = sources.slice(0, 1);
   const citedNumbers = relevant
-    ? [...new Set([...answer.matchAll(/\[(\d+)\]/g)].map((m) => Number(m[1])))].filter(
-        (n) => n >= 1 && n <= shownSources.length,
-      )
+    ? [
+        ...new Set([...answer.matchAll(/\[(\d+)\]/g)].map((m) => Number(m[1]))),
+      ].filter((n) => n >= 1 && n <= shownSources.length)
     : [];
 
-  const status = relevant && !answer.startsWith(NOT_FOUND_TEXT) ? "answered" : "not_found";
+  const status =
+    relevant && !answer.startsWith(NOT_FOUND_TEXT) ? "answered" : "not_found";
 
   const notes = [
     notice,
-    guardedMasks > 0 ? "Personal details in the answer that were not in your documents were masked." : undefined,
+    guardedMasks > 0
+      ? "Personal details in the answer that were not in your documents were masked."
+      : undefined,
   ].filter(Boolean);
 
   res.json({
